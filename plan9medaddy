@@ -1,0 +1,385 @@
+#!/usr/bin/env rc
+# plan9medaddy: set up 9front in qemu.
+#
+#	plan9medaddy		check everything is installed, offering to install what is not
+#	plan9medaddy run	start 9front and connect drawterm to it
+#
+# the wizard itself is at the bottom: rc runs a script as it
+# reads it, so the functions have to be defined first.
+
+qemu=qemu-system-x86_64
+site=https://9front.org/iso/
+dir=$home/.plan9medaddy
+image=$dir/9front.qcow2
+
+# 9front's own drawterm, built from its source.
+# one already in $path may be the older plan 9 one, so we keep ours here.
+# on macos it lives in an application bundle, as its readme says.
+drawtermsrc=https://git.9front.org/plan9front/drawterm/HEAD/snap.tar.gz
+os=`{uname}
+drawterm=$dir/drawterm
+~ $os Darwin && drawterm=$dir/drawterm.app/drawterm
+
+# the application entry that runs "plan9medaddy run"
+entry=$home/.local/share/applications/plan9medaddy.desktop
+~ $os Darwin && entry=$home/Applications/plan9medaddy.app
+
+# run keeps these while 9front is up:
+# what its console printed, and the process id of qemu.
+log=$dir/console.log
+pidfile=$dir/qemu.pid
+
+# drawterm reaches 9front through this port on this machine
+port=17019
+
+# run logs in to 9front as the user named in this file, or as glenda
+userfile=$dir/user
+
+# things that are not installed by a package of the same name:
+# the thing, then its package for apt-get, then for pacman.
+# a name ending in .pc is a library, known to pkg-config.
+packages=( \
+	qemu-system-x86_64	qemu-system-x86		qemu-desktop \
+	cc			gcc			gcc \
+	pkg-config		pkg-config		pkgconf \
+	/usr/include/X11/Xlib.h	libx11-dev		libx11 \
+	wayland-scanner		libwayland-bin		wayland \
+	wayland-client.pc	libwayland-dev		wayland \
+	wayland-protocols.pc	wayland-protocols	wayland-protocols \
+	xkbcommon.pc		libxkbcommon-dev	libxkbcommon \
+	libpipewire-0.3.pc	libpipewire-0.3-dev	libpipewire \
+	libdecor-0.pc		libdecor-0-dev		libdecor \
+)
+
+# need thing...
+# make sure each thing is installed.
+fn need {
+	for(thing)
+		report $thing `{lookpath $thing} || install $thing
+}
+
+# install thing
+# install it with the package manager, if the user agrees.
+fn install {
+	deb=$1
+	arch=$1
+	rest=$packages
+	while(! ~ $#rest 0){
+		if(~ $rest(1) $1){
+			deb=$rest(2)
+			arch=$rest(3)
+		}
+		rest=$rest(4-)
+	}
+
+	switch($pkgmgr(1)){
+	case */apt-get
+		cmd=(apt-get install -y $deb)
+	case */pacman
+		cmd=(pacman -S --noconfirm $arch)
+	case */brew
+		cmd=(brew install $1)
+		~ $1 $qemu && cmd=(brew install qemu)
+	case *
+		missing $1
+	}
+
+	# all but brew must run as root
+	if(! ~ $cmd(1) brew && ! ~ `{id -u} 0){
+		su=`{lookpath sudo doas}
+		~ $#su 0 && die need sudo or doas to run $cmd(1) as root
+		cmd=(`{basename $su(1)} $cmd)
+	}
+
+	ask 'install '$1' with '''$"cmd'''?' || missing $1
+	$cmd || missing $1
+	report $1 `{lookpath $1} || missing $1
+}
+
+# download the latest 9front image, if the user agrees.
+fn download {
+	need curl gzip
+	ask download the latest 9front image to $image^'?' || noimage
+
+	# the list of images links to one like href="9front-11952.amd64.qcow2.gz";
+	# put every quoted string on its own line and pick it out.
+	name=`{curl -fsSL $site | tr '"' '\012' |
+		grep '^9front-[0-9]*\.amd64\.qcow2\.gz$'}
+	~ $#name 0 && die no amd64 qcow2 image listed at $site
+
+	mkdir -p $dir
+	echo downloading $site^$name(1)
+	curl -fL -o $image.gz $site^$name(1) || noimage
+	echo uncompressing $image.gz
+	gzip -df $image.gz || noimage
+	report '9front image' `{ls $image >[2]/dev/null} || noimage
+}
+
+# build 9front's drawterm from source, if the user agrees.
+fn builddrawterm {
+	# linux draws with wayland or x11, macos with cocoa.
+	# an x11 drawterm runs under wayland too, but there
+	# it cannot move the pointer, which rio and acme expect.
+	switch($os){
+	case Linux
+		if(~ $#WAYLAND_DISPLAY 0){
+			conf=unix
+			tools=(curl gzip tar make gcc /usr/include/X11/Xlib.h)
+		}
+		if not {
+			conf=linux
+			tools=(curl gzip tar make cc pkg-config wayland-scanner \
+				wayland-client.pc wayland-protocols.pc xkbcommon.pc \
+				libpipewire-0.3.pc libdecor-0.pc)
+		}
+	case Darwin
+		conf=osx-cocoa
+		tools=(curl gzip tar make gcc)
+	case *
+		die building drawterm is only set up for linux and macos
+	}
+	ask build 9front drawterm and install it to $drawterm^'?' || nodrawterm
+	need $tools
+
+	src=$dir/drawterm-src
+	rm -rf $src
+	mkdir -p $src
+	echo downloading $drawtermsrc
+	curl -fL -o $src/snap.tar.gz $drawtermsrc || nodrawterm
+
+	# the source unpacks into a directory called drawterm
+	echo building drawterm
+	@{
+		cd $src &&
+		gzip -dc snap.tar.gz | tar xf /dev/stdin &&
+		cd drawterm &&
+		CONF=$conf make >make.log >[2=1]
+	} || die drawterm did not build, see $src/drawterm/make.log
+
+	if(~ $os Darwin){
+		rm -rf $dir/drawterm.app
+		cp -r $src/drawterm/gui-cocoa/drawterm.app $dir || nodrawterm
+	}
+	cp $src/drawterm/drawterm $drawterm || nodrawterm
+	rm -rf $src
+	report drawterm `{ls $drawterm >[2]/dev/null} || nodrawterm
+}
+
+# add an application entry that runs this script with the argument run.
+# a desktop does not start programs with the $path of a shell,
+# so the entry carries ours, and full paths to rc and to this script.
+fn addentry {
+	switch($0){
+	case /*
+		self=$0
+	case */*
+		self=`{cd `{dirname $0} && pwd}^/^`{basename $0}
+	case *
+		self=`{lookpath $0}
+	}
+	rc=`{lookpath rc}
+	if(~ $#self 0 || ~ $#rc 0)
+		die cannot find the full path of rc and $0
+
+	# the icon is glenda in her space suit, from the
+	# plan 9 from user space tree that rc belongs to
+	glenda=`{dirname `{dirname $rc(1)}}^/mac/spaceglenda
+
+	switch($os){
+	case Darwin
+		mkdir -p $entry/Contents/MacOS $entry/Contents/Resources
+		cp $glenda.icns $entry/Contents/Resources/glenda.icns
+		{
+			echo '<?xml version="1.0" encoding="UTF-8"?>'
+			echo '<plist version="1.0"><dict>'
+			echo '<key>CFBundleExecutable</key><string>plan9medaddy</string>'
+			echo '<key>CFBundleName</key><string>plan9medaddy</string>'
+			echo '<key>CFBundleIdentifier</key><string>plan9medaddy</string>'
+			echo '<key>CFBundlePackageType</key><string>APPL</string>'
+			echo '<key>CFBundleIconFile</key><string>glenda.icns</string>'
+			echo '</dict></plist>'
+		} >$entry/Contents/Info.plist
+		{
+			echo '#!/bin/sh'
+			echo 'PATH='''$PATH''' exec '''$rc(1)''' '''$self(1)''' run'
+		} >$entry/Contents/MacOS/plan9medaddy
+		chmod +x $entry/Contents/MacOS/plan9medaddy
+	case *
+		mkdir -p `{dirname $entry}
+		{
+			echo '[Desktop Entry]'
+			echo Type=Application
+			echo Name=plan9medaddy
+			echo Comment=9front in qemu, through drawterm
+			echo Icon=$glenda.png
+			echo 'Exec=env "PATH='$PATH'" "'$rc(1)'" "'$self(1)'" run'
+			echo Terminal=false
+			echo 'Categories=System;Emulator;'
+		} >$entry
+	}
+	report 'application entry' `{ls -d $entry >[2]/dev/null}
+}
+
+# start 9front in qemu without a window and connect drawterm to it.
+#
+# 9front's console is the serial line, and here that is qemu's
+# standard input and output. the block before the | types into it;
+# what 9front prints goes to $log, where waitfor looks for it.
+fn run {
+	if(test -f $pidfile && /bin/kill -0 `{cat $pidfile} >[2]/dev/null)
+		die 9front is already running
+
+	login=glenda
+	if(test -s $userfile)
+		login=`{cat $userfile}
+
+	# a password for this run only
+	pass=`{od -An -N16 -tx1 /dev/urandom | tr -d ' \012'}
+	rm -f $log
+	touch $log
+	chmod 600 $log
+
+	switch($os){
+	case Linux
+		accel=(-accel kvm -accel tcg)
+	case Darwin
+		accel=(-accel hvf -accel tcg)
+	case *
+		accel=()
+	}
+
+	{
+		# boot from the disk it suggests, as $login.
+		# the prompt is term% once a user has a profile.
+		waitfor 'bootargs is'
+		echo
+		waitfor 'user\['
+		echo $login
+		waitfor 'term% ' '^% '
+
+		# bring up the network, let $login log in with $pass,
+		# and listen for drawterm. typed as one line, because
+		# the console loses characters sent while it is busy.
+		key='key proto=dp9ik dom=plan9medaddy user='$login' !password='$pass
+		listen='aux/listen1 -t ''tcp!*!rcpu'' /rc/bin/service/tcp17019'
+		echo 'ip/ipconfig; echo '''$key''' >/mnt/factotum/ctl; '$listen' &'
+		waitfor 'listen started'
+
+		# there is no auth server; drawterm does without
+		# when the one it is given does not answer
+		PASS=$pass $drawterm -u $login -h 'tcp!127.0.0.1!'$port -a 'tcp!127.0.0.1!1' >[1=2]
+
+		# drawterm is gone: stop the file system cleanly.
+		# 9front then powers off, and qemu exits with it.
+		echo fshalt
+		waitfor 'done halting'
+	# 9front takes the clock of the machine to be local time
+	} | $qemu $accel -m 2G -display none -serial mon:stdio -pidfile $pidfile -rtc base=localtime \
+		-drive file=$image,if=virtio \
+		-nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:$port-:17019 \
+		>>$log >[2=1]
+
+	# it went well if 9front got as far as halting
+	grep 'done halting' $log >/dev/null >[2=1] || exit failed
+	exit ''
+}
+
+# waitfor pattern...
+# wait until 9front has printed something that matches a pattern.
+# give up after five minutes, or at once if qemu has died with a complaint.
+fn waitfor {
+	tries=`{seq 300}
+	while(! printed $* && ! printed '^qemu-system' && ! ~ $#tries 0){
+		sleep 1
+		tries=$tries(2-)
+	}
+	if(! printed $*){
+		printed '^qemu-system' || quitqemu
+		die 9front did not print $1, see $log
+	}
+}
+
+# printed pattern...
+# true if the console log has a line that matches a pattern.
+fn printed {
+	pats=()
+	for(pat)
+		pats=($pats -e $pat)
+	grep $pats $log >/dev/null >[2=1]
+}
+
+# control-a x on its console makes qemu exit
+fn quitqemu {
+	printf '\001x'
+}
+
+fn missing {
+	die $1 'is missing; install it and run' $0 again
+}
+
+fn noimage {
+	die there is no 9front image at $image
+}
+
+fn nodrawterm {
+	die there is no drawterm at $drawterm
+}
+
+# report what path...
+# print the result of looking for what; true if a path was found.
+fn report {
+	echo -n checking for $1^'... '
+	switch($#*){
+	case 1
+		echo not found
+		false
+	case *
+		echo $2
+	}
+}
+
+# ask question...
+# true if the answer starts with y.
+fn ask {
+	echo -n $* '[y/n] '
+	~ `{sed 1q} y* Y*
+}
+
+# lookpath thing...
+# print the full path of each thing that is installed:
+# a program in $path, a file given by its full path,
+# or a library given by the name of its pkg-config file.
+fn lookpath {
+	for(p){
+		switch($p){
+		case /*
+			ls $p >[2]/dev/null
+		case *.pc
+			ls `{pkg-config --variable'='pcfiledir `{basename $p .pc} >[2]/dev/null}^/$p >[2]/dev/null
+		case *
+			for(d in $path)
+				if(test -f $d/$p && test -x $d/$p)
+					echo $d/$p
+		}
+	}
+}
+
+fn die {
+	echo $0: $* >[1=2]
+	exit failed
+}
+
+if(~ $1 run)
+	run
+
+# the system's own package manager first, add-on ones last,
+# since a machine can have several (pacman and brew).
+pkgmgr=`{lookpath apt-get pacman brew}
+report 'package manager' $pkgmgr
+
+need $qemu
+report '9front image' `{ls $image >[2]/dev/null} || download
+report drawterm `{ls $drawterm >[2]/dev/null} || builddrawterm
+if(! report 'application entry' `{ls -d $entry >[2]/dev/null})
+	ask add plan9medaddy to your applications as $entry^'?' && addentry
+exit ''

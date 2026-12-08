@@ -1,0 +1,150 @@
+
+     PLAN9MEDADDY(1)                                   PLAN9MEDADDY(1)
+
+     NAME
+          plan9medaddy - set up and run 9front in qemu
+
+     SYNOPSIS
+          plan9medaddy [ run ]
+
+     DESCRIPTION
+          Plan9medaddy prepares a Linux or Mac OS X system to run
+          9front in a qemu virtual machine, and, given the argument
+          run, runs it.  It is an rc(1) script.
+
+          With no argument, plan9medaddy looks in turn for each of the
+          following and prints where it was found.  For one that is
+          missing it asks leave to supply it; if refused, or if the
+          attempt fails, it exits.
+
+          package manager
+               The first of apt-get, pacman, and brew found in $PATH.
+               It is used to install the programs named below, through
+               sudo or doas if the user is not root.
+
+          qemu-system-x86_64
+               The emulator.
+
+          disk image
+               The amd64 qcow2 image listed at
+               https://9front.org/iso/, fetched with curl and expanded
+               with gzip.
+
+          drawterm
+               The 9front drawterm, compiled from its source with gcc
+               and make, for Cocoa on Mac OS X and, on Linux, for
+               Wayland if $WAYLAND_DISPLAY is set and for X11 if not.
+               An X11 drawterm runs under Wayland but cannot move the
+               pointer there.  A drawterm already in $PATH is not
+               used, since it may be the Plan 9 one, which cannot
+               authenticate to 9front.
+
+          application entry
+               A desktop entry on Linux, an application bundle on Mac
+               OS X, that runs plan9medaddy run.  Its icon is Glenda,
+               taken from the Plan 9 from User Space tree that holds
+               rc.  The user may decline it and plan9medaddy exits
+               normally.
+
+          Given run, plan9medaddy boots the image with no display and
+          starts drawterm connected to it.  The user is the one named
+          in the file $home/.plan9medaddy/user, or glenda if there is
+          no such file; 9front is booted as that user, who is then its
+          host owner.  The image boots as a terminal, not a cpu
+          server, so once it is up plan9medaddy types commands at its
+          serial console that configure the network, load a key for
+          the user into factotum, and start a listener for rcpu.  The
+          password of the key is chosen at random for each run and
+          given to drawterm in $PASS.  There is no authentication
+          server; drawterm makes its own tickets.  The listener is
+          reachable only from the local machine, at TCP port 17019.
+
+          When drawterm exits, plan9medaddy types fshalt at the
+          console, and qemu exits when 9front has halted.  A second
+          run while 9front is up is refused.
+
+     EXAMPLES
+          Glenda is enough to look around, but her profile does not
+          start rio(1) for drawterm; she is left at a prompt and must
+          type rio.  The profile of an ordinary user does.  To make
+          one, here alice, start 9front and tell its file server, as
+          glenda:
+
+               echo newuser alice >>/srv/hjfs.cmd
+               echo newuser sys +alice >>/srv/hjfs.cmd
+               echo newuser adm +alice >>/srv/hjfs.cmd
+               echo newuser upas +alice >>/srv/hjfs.cmd
+
+          Close drawterm.  On the host, name the user to plan9medaddy:
+
+               echo alice >$HOME/.plan9medaddy/user
+
+          Start 9front again.  It comes up at a bare prompt, as alice,
+          who has nothing yet.  Type, once only,
+
+               /sys/lib/newuser
+
+          which fills in the home directory, writes the profile, and
+          starts rio.  From then on rio starts by itself.
+
+          9front takes the time zone to be Central European.  To set
+          another, here Turkey, as a member of group adm (which alice
+          above is):
+
+               ls /adm/timezone
+               cp /adm/timezone/Turkey /adm/timezone/local
+
+          The change is seen at the next start.
+
+          The files of the host are in 9front at /mnt/term, so the
+          host's /tmp is /mnt/term/tmp.
+
+     FILES
+          $home/.plan9medaddy/9front.qcow2
+               The disk image.
+
+          $home/.plan9medaddy/drawterm
+               Drawterm on Linux.  On Mac OS X it is in drawterm.app
+               in the same directory.
+
+          $home/.plan9medaddy/user
+               Name of the 9front user to run as.
+
+          $home/.plan9medaddy/console.log
+               The console output of the last run.
+
+          $home/.plan9medaddy/qemu.pid
+               Process id of qemu while 9front is up.
+
+          $home/.local/share/applications/plan9medaddy.desktop
+               The application entry on Linux.
+
+          $home/Applications/plan9medaddy.app
+               The application entry on Mac OS X.
+
+     SOURCE
+          plan9medaddy
+
+     SEE ALSO
+          rc(1); in the 9front manual, rio(1), hjfs(4), rcpu(1),
+          factotum(4), listen(8), fshalt(8)
+
+     DIAGNOSTICS
+          If 9front does not print an expected prompt within five
+          minutes, run stops qemu and names the text it was waiting
+          for.  The rest is in console.log.
+
+     BUGS
+          The Mac OS X half has never been run on a Mac.
+
+          The application entry records the paths of the script and of
+          rc and the value of $PATH; if they change it must be made
+          again.
+
+          An interrupted download starts over.
+
+          The image is never replaced by a newer one.
+
+          The password of a run can be read in console.log by its
+          owner.
+
