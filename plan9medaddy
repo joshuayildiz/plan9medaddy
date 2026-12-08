@@ -1,7 +1,8 @@
 #!/usr/bin/env rc
 # plan9medaddy: set up 9front in qemu.
 #
-#	plan9medaddy		check everything is installed, offering to install what is not
+#	plan9medaddy		check everything is installed, offering to install what is not,
+#				and ask what size the disk should be
 #	plan9medaddy run	start 9front and connect drawterm to it
 #
 # the wizard itself is at the bottom: rc runs a script as it
@@ -32,14 +33,20 @@ pidfile=$dir/qemu.pid
 # drawterm reaches 9front through this port on this machine
 port=17019
 
-# run logs in to 9front as the user named in this file, or as glenda
+# 9front is booted as the user named in this file, or as glenda
 userfile=$dir/user
+login=glenda
+test -s $userfile && login=`{cat $userfile}
+
+# seconds to wait for 9front to print what is expected of it
+patience=300
 
 # things that are not installed by a package of the same name:
 # the thing, then its package for apt-get, then for pacman.
 # a name ending in .pc is a library, known to pkg-config.
 packages=( \
 	qemu-system-x86_64	qemu-system-x86		qemu-desktop \
+	qemu-img		qemu-utils		qemu-img \
 	cc			gcc			gcc \
 	pkg-config		pkg-config		pkgconf \
 	/usr/include/X11/Xlib.h	libx11-dev		libx11 \
@@ -79,7 +86,7 @@ fn install {
 		cmd=(pacman -S --noconfirm $arch)
 	case */brew
 		cmd=(brew install $1)
-		~ $1 $qemu && cmd=(brew install qemu)
+		~ $1 $qemu qemu-img && cmd=(brew install qemu)
 	case *
 		missing $1
 	}
@@ -113,6 +120,101 @@ fn download {
 	echo uncompressing $image.gz
 	gzip -df $image.gz || noimage
 	report '9front image' `{ls $image >[2]/dev/null} || noimage
+}
+
+# ask what size the disk should be, showing the size it is.
+fn resize {
+	size=`{qemu-img info -U $image | sed -n 's/^virtual size: \(.*\) (.*/\1/p'}
+	echo -n the disk is $"size^'; new size, such as 8G, or return to keep it: '
+	size=`{sed 1q}
+	~ $#size 0 || rebuild $size(1)
+}
+
+# rebuild size
+# replace the disk by one of another size that holds the same files.
+#
+# hjfs cannot grow into a larger partition, so the disk is not
+# resized: 9front is started with a new, empty disk beside its own,
+# and does to it what /sys/lib/dist/mkfile does to make the image
+# in the first place, with the old disk as the source.
+# the old disk is a snapshot to qemu, which leaves the image as it was.
+fn rebuild {
+	isup && die 9front is running
+	rm -f $image.new
+	qemu-img create -f qcow2 $image.new $1 >/dev/null || die cannot make a disk of size $1
+	echo copying the disk to a new one of size $1^'; this takes a minute or more'
+
+	# what 9front is to do goes to it as a script on a third disk,
+	# since its console loses a character now and then.
+	# the disks are named as 9front names them.
+	old=/dev/sdF0
+	new=/dev/sdG0
+	script=/dev/sdH0
+	{
+		echo disk/mbr -m /386/mbr $new/data
+		echo disk/fdisk -baw $new/data
+		echo 'disk/prep -bw -a^(9fat nvram fs)' $new/plan9
+
+		# the boot loader has to be the first file of its partition
+		echo 9fs 9fat $old/9fat
+		echo disk/format -b /386/pbs -d -r 2 $new/9fat /n/9fat/9bootfat \
+			'`{ls /n/9fat/* | grep -v ''/9bootfat$''}'
+		echo dd -if $old/nvram -of $new/nvram
+
+		# the name starts with hjfs so that fshalt stops it too
+		echo hjfs -f $new/fs -n hjfs.newfs -S -r
+		echo mount -N -c /srv/hjfs.newfs /n/newfs
+		echo 'echo allow >>/srv/hjfs.cmd'
+		echo mount /srv/boot /n/boot
+
+		# the new file system has to know the users before it is
+		# given their files, and it takes a moment to read them
+		echo cp /n/boot/adm/users /n/newfs/adm/users
+		echo 'echo users >>/srv/hjfs.newfs.cmd'
+		echo sleep 1
+
+		# mkfs exits content whatever happened: it went well only if
+		# it says so and complains of nothing. ramfs is a /tmp to
+		# keep what it says in.
+		echo ramfs
+		echo disk/mkfs -z 4096 -U -s /n/boot -d /n/newfs /sys/lib/sysconfig/proto/allproto \
+			'>[2]/tmp/mkfs'
+		echo cat /tmp/mkfs
+		echo grep -s '''^file system made''' /tmp/mkfs
+		echo 'if(grep -s ''^mkfs:'' /tmp/mkfs) exit failed'
+		echo echo the disk is copied
+
+		# a disk is a whole number of sectors: qemu drops what is
+		# over, so let that be empty lines
+		seq 512 | tr -d 0-9
+	} >$image.rc
+
+	newlog
+	{
+		login
+
+		# rc -e stops at the first command that fails.
+		# the ^ is there so that this line, which the
+		# console echoes, does not itself say notcopied.
+		echo 'rc -e '$script'/data || echo not^copied'
+		patience=3600 waitfor 'the disk is copied' notcopied
+		if(! printed 'the disk is copied'){
+			quitqemu
+			die 9front could not copy the disk, see $log
+		}
+
+		echo fshalt
+		waitfor 'done halting'
+	} | boot -drive file=$image,if=virtio,snapshot=on -drive file=$image.new,if=virtio \
+		-drive file=$image.rc,format=raw,if=virtio,readonly=on
+
+	rm -f $image.rc
+	if(! printed 'done halting'){
+		rm -f $image.new
+		exit failed
+	}
+	mv $image $image.old && mv $image.new $image || die cannot replace $image
+	echo the old disk is kept as $image.old
 }
 
 # build 9front's drawterm from source, if the user agrees.
@@ -226,36 +328,14 @@ fn addentry {
 # standard input and output. the block before the | types into it;
 # what 9front prints goes to $log, where waitfor looks for it.
 fn run {
-	if(test -f $pidfile && /bin/kill -0 `{cat $pidfile} >[2]/dev/null)
-		die 9front is already running
-
-	login=glenda
-	if(test -s $userfile)
-		login=`{cat $userfile}
+	isup && die 9front is already running
 
 	# a password for this run only
 	pass=`{od -An -N16 -tx1 /dev/urandom | tr -d ' \012'}
-	rm -f $log
-	touch $log
-	chmod 600 $log
 
-	switch($os){
-	case Linux
-		accel=(-accel kvm -accel tcg)
-	case Darwin
-		accel=(-accel hvf -accel tcg)
-	case *
-		accel=()
-	}
-
+	newlog
 	{
-		# boot from the disk it suggests, as $login.
-		# the prompt is term% once a user has a profile.
-		waitfor 'bootargs is'
-		echo
-		waitfor 'user\['
-		echo $login
-		waitfor 'term% ' '^% '
+		login
 
 		# bring up the network, let $login log in with $pass,
 		# and listen for drawterm. typed as one line, because
@@ -273,22 +353,58 @@ fn run {
 		# 9front then powers off, and qemu exits with it.
 		echo fshalt
 		waitfor 'done halting'
-	# 9front takes the clock of the machine to be local time
-	} | $qemu $accel -m 2G -display none -serial mon:stdio -pidfile $pidfile -rtc base=localtime \
-		-drive file=$image,if=virtio \
-		-nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:$port-:17019 \
-		>>$log >[2=1]
+	} | boot -drive file=$image,if=virtio
 
 	# it went well if 9front got as far as halting
-	grep 'done halting' $log >/dev/null >[2=1] || exit failed
+	printed 'done halting' || exit failed
 	exit ''
+}
+
+# true if 9front is running
+fn isup {
+	test -f $pidfile && /bin/kill -0 `{cat $pidfile} >[2]/dev/null
+}
+
+# start over with an empty console log, which only its owner may read
+fn newlog {
+	rm -f $log
+	touch $log
+	chmod 600 $log
+}
+
+# boot option...
+# run qemu with these options added, until 9front halts.
+fn boot {
+	switch($os){
+	case Linux
+		accel=(-accel kvm -accel tcg)
+	case Darwin
+		accel=(-accel hvf -accel tcg)
+	case *
+		accel=()
+	}
+
+	# 9front takes the clock of the machine to be local time
+	$qemu $accel -m 2G -display none -serial mon:stdio -pidfile $pidfile -rtc base=localtime \
+		-nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:$port-:17019 \
+		$* >>$log >[2=1]
+}
+
+# answer what 9front asks as it boots: take the disk it suggests, as $login.
+# the prompt is term% once a user has a profile.
+fn login {
+	waitfor 'bootargs is'
+	echo
+	waitfor 'user\['
+	echo $login
+	waitfor 'term% ' '^% '
 }
 
 # waitfor pattern...
 # wait until 9front has printed something that matches a pattern.
-# give up after five minutes, or at once if qemu has died with a complaint.
+# give up after $patience seconds, or at once if qemu has died with a complaint.
 fn waitfor {
-	tries=`{seq 300}
+	tries=`{seq $patience}
 	while(! printed $* && ! printed '^qemu-system' && ! ~ $#tries 0){
 		sleep 1
 		tries=$tries(2-)
@@ -377,8 +493,9 @@ if(~ $1 run)
 pkgmgr=`{lookpath apt-get pacman brew}
 report 'package manager' $pkgmgr
 
-need $qemu
+need $qemu qemu-img
 report '9front image' `{ls $image >[2]/dev/null} || download
+resize
 report drawterm `{ls $drawterm >[2]/dev/null} || builddrawterm
 if(! report 'application entry' `{ls -d $entry >[2]/dev/null})
 	ask add plan9medaddy to your applications as $entry^'?' && addentry

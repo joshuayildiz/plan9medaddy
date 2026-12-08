@@ -25,10 +25,28 @@
           qemu-system-x86_64
                The emulator.
 
+          qemu-img
+               The maker of disk images, which some systems package
+               apart from the emulator.
+
           disk image
                The amd64 qcow2 image listed at
                https://9front.org/iso/, fetched with curl and expanded
                with gzip.
+
+               Whether the image was there or had to be fetched,
+               plan9medaddy then prints the size of its disk and asks
+               for a new one, to be given as qemu-img takes sizes,
+               such as 8G.  An empty answer keeps the disk as it is.
+               The file system on it, hjfs(4), cannot grow, so the
+               disk is not enlarged but replaced: 9front is started
+               with an empty disk of the new size beside its own, and
+               partitions it, makes a file system on it, and copies
+               every file of the old disk to it.  The new disk may be
+               the smaller one, if the files fit.  The old image is
+               kept, with .old added to its name, and is the one in
+               use still if the copy fails.  9front must not be
+               running.
 
           drawterm
                The 9front drawterm, compiled from its source with gcc
@@ -103,6 +121,10 @@
           $home/.plan9medaddy/9front.qcow2
                The disk image.
 
+          $home/.plan9medaddy/9front.qcow2.old
+               The disk image as it was before its size was last
+               changed.
+
           $home/.plan9medaddy/drawterm
                Drawterm on Linux.  On Mac OS X it is in drawterm.app
                in the same directory.
@@ -127,12 +149,13 @@
 
      SEE ALSO
           rc(1); in the 9front manual, rio(1), hjfs(4), rcpu(1),
-          factotum(4), listen(8), fshalt(8)
+          factotum(4), listen(8), fshalt(8), prep(8), mkfs(8)
 
      DIAGNOSTICS
           If 9front does not print an expected prompt within five
           minutes, run stops qemu and names the text it was waiting
-          for.  The rest is in console.log.
+          for.  The rest is in console.log.  The copy to a disk of a
+          new size fails in the same way, but is given an hour.
 
      BUGS
           The Mac OS X half has never been run on a Mac.
@@ -142,6 +165,9 @@
           again.
 
           An interrupted download starts over.
+
+          A disk of a new size has the files of the old one but not
+          its dumps, and its directories are dated by the copy.
 
           The image is never replaced by a newer one.
 
