@@ -1,0 +1,78 @@
+By far the best working git port for 9front that I have found is git9
+by Ori Bernstein.  You may wish to visit these pages to learn more
+before proceeding.
+
+- https://orib.dev/git9.html
+- https://orib.dev/git/git9/HEAD/info.html
+
+This guide will help you get it installed.  Personally I use the
+GitHub mirror and do in fact use GitHub myself.  So let us set up
+GitHub keys on our system.  Unfortunately I have not found a way to
+get ed25519 keys to work on a default installation BUT the default
+install comes with RSA and GitHub supports it.
+
+The command below will create an RSA key.
+
+	auth/rsagen -b 4096 -t 'service=ssh' > $home/lib/githubkey
+	chmod 600 $home/lib/githubkey
+
+I chose $home/lib/githubkey but you may wish to put it somewhere else.
+The chmod we do is also for good measure and is optional.
+
+This will generate an RSA key but it will not register the key in our
+secure storage system (secstore/factotum) so run the command below to
+register it.
+
+	cat $home/lib/githubkey > /mnt/factotum/ctl
+
+You will then want to add your public key to GitHub.  I will not show
+the UI for this but it should be easy to figure out.  What I will show
+is how to get the public key.
+
+	auth/rsa2ssh $home/lib/githubkey
+
+You will paste whatever this prints to the input box on GitHub.
+Afterwards you may wish to test your setup.
+
+	ssh git@github.com
+
+It will ask you to save a fingerprint to sshthumbs file, do so. Something like:
+
+	add thumbprint after verification:
+		echo 'ssh sha256=uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s server=github.com' >> /usr/joshua/lib/sshthumbs
+
+Afterwards doing ssh command above again should say something like:
+
+	Hi joshuayildiz! You've successfully authenticated, but GitHub does not provide shell access.
+
+At this point we have our working SSH key to pull/push to GitHub.
+Next is actually getting git9 installed. Follow along.
+
+	cd /tmp
+	hget https://orib.dev/git/git9/HEAD/snap.tar.gz | tar xvz
+	cd git9
+	mk all
+	mk install
+
+This will install the latest git9 to our bin directory.  However this
+version is not upgradable, so using our temporary git installation
+lets actually get an upgradable one.
+
+	cd $home/src # or somewhere else, make sure it exists
+	git/clone git://orib.dev/git9
+	cd git9
+	mk all
+	mk install
+
+Configure your user name and email:
+
+	mkdir -p $home/lib/git
+	echo '[user]
+		name = joshuayildiz
+		email = joshuayildiz@icloud.com
+	' > $home/lib/git/config
+
+Congratulations, you now have a working git setup. Read the friendly manual tho.
+
+	man 1 git
+	man 4 gitfs

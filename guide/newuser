@@ -1,0 +1,42 @@
+On a fresh 9front image the default user is glenda.  By default it
+boots into the plan9 console and does not have the usual
+services/servers running such as webcookies/webfs/plumber etc.  For
+that we need to create our own user.
+
+Boot into the plan9 console as glenda and follow along.  I will
+demonstrate with username 'alice', you may wish to use yours.
+
+	echo newuser alice >>/srv/hjfs.cmd
+
+This creates our alice user.  We are writing to the file system server
+that we wish a newuser called alice.  However alice will not have some
+nice roles/permissions we want, so go ahead with the following
+commands.
+
+	echo newuser sys +alice >>/srv/hjfs.cmd
+	echo newuser adm +alice >>/srv/hjfs.cmd
+	echo newuser upas +alice >>/srv/hjfs.cmd
+
+At this point our user is almost ready.  However we want the
+plan9medaddy script to boot into our user instead of glenda.  So on
+your host machine set that up.
+
+	echo alice >$HOME/.plan9medaddy/user
+
+Afterwards restart plan9medaddy, you will see that it boots into plan9 console
+once again. If you type:
+
+	who
+
+into the console you will see that we are alice.  To boot into rio
+(our window manager) instead of the plan9 console we will have to
+finish setting up our user.  For that, as alice, run:
+
+	/sys/lib/newuser
+
+This will fill the home directory and set up your $home/lib/profile.
+From this point on you will boot into rio as 'alice'.
+Congratulations.
+
+
+You host system's files will be available in /mnt/term.
